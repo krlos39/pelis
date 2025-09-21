@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Mi Colección de Películas (Escáner + TMDb) – Archivo Único</title>
+<style>
+  :root{--bg:#0f172a;--card:#111827;--muted:#94a3b8;--fg:#e5e7eb;--accent:#22c55e;--danger:#ef4444}
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,"Helvetica Neue",Arial;background:var(--bg);color:var(--fg)}
+  header{padding:16px;display:flex;gap:12px;align-items:center;justify-content:space-between;background:#0b1220;position:sticky;top:0;z-index:5;border-bottom:1px solid #1f2937}
+  h1{font-size:18px;margin:0} .badge{font-size:12px;color:var(--muted)}
+  main{padding:16px;display:grid;gap:16px;max-width:1000px;margin:0 auto}
+  .card{background:var(--card);border:1px solid #1f2937;border-radius:14px;padding:16px}
+  .row{display:grid;gap:12px}
+  @media(min-width:900px){.row-2{grid-template-columns:1fr 1fr}.row-3{grid-template-columns:2fr 1fr 1fr}}
+  button, input, select, textarea{border-radius:10px;border:1px solid #273244;background:#0b1220;color:var(--fg);padding:10px 12px}
+  button{cursor:pointer} button.primary{background:var(--accent);border-color:#16a34a;color:#0b1220;font-weight:600}
+  button.ghost{background:transparent} button.danger{background:var(--danger);border-color:#dc2626}
+  .hint{font-size:12px;color:var(--muted)}
+  #preview{width:100%;max-height:320px;background:#000;border-radius:12px}
+  .results{display:grid;gap:12px}
+  .movie{display:grid;gap:10px}
+  .movie img{width:160px;border-radius:10px;border:1px solid #1f2937}
+  .grid{display:grid;gap:12px}
+  @media(min-width:720px){.movie{grid-template-columns:160px 1fr}}
+  .list{display:grid;gap:10px}
+  .item{display:grid;gap:8px;background:#0b1220;border:1px solid #1f2937;border-radius:12px;padding:10px}
+  .item header{display:flex;justify-content:space-between;align-items:center;background:transparent;border:0;padding:0}
+  .nowrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px}
+  a.link{color:#93c5fd;text-decoration:none}
+  .pill{font-size:12px;padding:2px 8px;border-radius:999px;background:#0b1220;border:1px solid #1f2937;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🎬 Mi Colección</h1>
+    <div class="badge">Escanea → Busca en TMDb → Guarda en tu teléfono</div>
+  </div>
+  <div class="toolbar">
+    <button id="btnExportJSON" class="ghost">Exportar JSON</button>
+    <button id="btnExportCSV" class="ghost">Exportar CSV</button>
+    <button id="btnBorrarTodo" class="danger">Borrar todo</button>
+  </div>
+</header>
+
+<main>
+  <!-- Escáner -->
+  <section class="card grid">
+    <h2>1) Escanear código de barras (EAN-13 / UPC-A)</h2>
+    <video id="preview" playsinline muted></video>
+    <div class="row row-3">
+      <select id="cameraSelect" title="Selecciona cámara"></select>
+      <button id="btnStart" class="primary">Iniciar cámara</button>
+      <button id="btnStop" class="ghost">Detener</button>
+    </div>
+    <div class="hint">Requiere HTTPS y permiso de cámara. Si el escaneo falla, introduce el UPC/EAN manualmente abajo.</div>
+  </section>
+
+  <!-- Búsqueda -->
+  <section class="card grid">
+    <h2>2) Resolver UPC y buscar en TMDb</h2>
+    <div class="row row-2">
+      <div class="grid">
+        <label>UPC/EAN detectado o manual
+          <input id="inpUPC" placeholder="Ej. 012345678905" inputmode="numeric" />
+        </label>
+        <div class="toolbar">
+          <button id="btnUPCtoTitle">Obtener título por UPC</button>
+          <span class="hint">Configura tu endpoint de UPC en el código si quieres automatizar este paso.</span>
+        </div>
+      </div>
+      <div class="grid">
+        <label>Título a buscar en TMDb
+          <input id="inpTitle" placeholder="Ej. The Matrix" />
+        </label>
+        <div class="toolbar">
+          <button id="btnSearchTMDB" class="primary">Buscar en TMDb</button>
+          <a class="link" href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">Necesitas API key de TMDb</a>
+        </div>
+      </div>
+    </div>
+    <div id="tmdbResults" class="results"></div>
+  </section>
+
+  <!-- Colección local -->
+  <section class="card grid">
+    <h2>3) Tu colección (guardada en el dispositivo)</h2>
+    <div id="collection" class="list"></div>
+  </section>
+</main>
+
+<script type="module">
+/* ================== CONFIG ================== */
+const TMDB_KEY = "TU_API_KEY_TMDB"; // ← Pega tu API key de TMDb
+const TMDB_IMG = "https://image.tmdb.org/t/p/w500";
+
+// (Opcional) Configura una API para resolver UPC→título.
+// Debe devolver un JSON donde puedas extraer el nombre del producto/película.
+const UPC_API_ENDPOINT = (upc) => `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(upc)}`;
+// Función que extrae el título de la respuesta de tu proveedor UPC:
+const UPC_API_PARSE = (json) => json?.items?.[0]?.title ?? null;
+
+/* ============== Librería ZXing (scanner) ============== */
+import { BrowserMultiFormatReader } from "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/+esm";
+
+/* ================== Utilidades ================== */
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs={}, ...children) => {
+  const n = document.createElement(tag);
+  Object.entries(attrs).forEach(([k,v])=>{
+    if(k === "class") n.className = v;
+    else if(k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+    else if(k === "html") n.innerHTML = v;
+    else n.setAttribute(k, v);
+  });
+  for(const c of children){ if(typeof c === "string") n.appendChild(document.createTextNode(c)); else if(c) n.appendChild(c); }
+  return n;
+};
+const sleep = (ms)=>new Promise(r=>setTimeout(r,ms));
+
+/* ================== IndexedDB simple ================== */
+const DB_NAME = "movies-db"; const STORE = "movies";
+function idbOpen(){
+  return new Promise((resolve,reject)=>{
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = (e)=>{
+      const db = req.result;
+      if(!db.objectStoreNames.contains(STORE)){
+        const os = db.createObjectStore(STORE, { keyPath: "id" }); // id = `${upc}-${tmdbId}` o `${tmdbId}`
+        os.createIndex("by_title","title");
+        os.createIndex("by_upc","upc");
+      }
+    };
+    req.onsuccess = ()=>resolve(req.result);
+    req.onerror = ()=>reject(req.error);
+  });
+}
+async function idbPut(movie){
+  const db = await idbOpen();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).put(movie);
+    tx.oncomplete = ()=>resolve();
+    tx.onerror = ()=>reject(tx.error);
+  });
+}
+async function idbGetAll(){
+  const db = await idbOpen();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction(STORE, "readonly");
+    const req = tx.objectStore(STORE).getAll();
+    req.onsuccess = ()=>resolve(req.result||[]);
+    req.onerror = ()=>reject(req.error);
+  });
+}
+async function idbDelete(id){
+  const db = await idbOpen();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = ()=>resolve();
+    tx.onerror = ()=>reject(tx.error);
+  });
+}
+
+/* ================== Escáner ZXing ================== */
+const video = $("#preview");
+const cameraSelect = $("#cameraSelect");
+const btnStart = $("#btnStart");
+const btnStop = $("#btnStop");
+const codeReader = new BrowserMultiFormatReader();
+
+async function listCams(){
+  const devices = await codeReader.listVideoInputDevices();
+  cameraSelect.innerHTML = "";
+  devices.forEach((d, i)=>{
+    const opt = el("option", {value: d.deviceId}, d.label || `Cámara ${i+1}`);
+    cameraSelect.appendChild(opt);
+  });
+}
+async function startScan(){
+  const deviceId = cameraSelect.value || (await codeReader.listVideoInputDevices())[0]?.deviceId;
+  await stopScan();
+  await codeReader.decodeFromVideoDevice(deviceId, video, async (result, err)=>{
+    if(result){
+      const text = result.getText();
+      $("#inpUPC").value = text;
+      // Vibración visual breve
+      video.style.outline = "3px solid #22c55e";
+      await sleep(300);
+      video.style.outline = "none";
+    }
+  });
+}
+async function stopScan(){
+  try{ await codeReader.reset(); }catch(_){}
+}
+
+/* ================== UPC → Título ================== */
+async function upcToTitle(upc){
+  if(!upc) throw new Error("UPC vacío");
+  const r = await fetch(UPC_API_ENDPOINT(upc));
+  if(!r.ok) throw new Error("Error en API de UPC");
+  const j = await r.json();
+  const t = UPC_API_PARSE(j);
+  return t;
+}
+
+/* ================== TMDb ================== */
+async function tmdbSearch(title){
+  const url = `https://api.themoviedb.org/3/search/movie?api_key=${TMDB_KEY}&query=${encodeURIComponent(title)}`;
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("Error buscando en TMDb");
+  const j = await r.json();
+  return j.results || [];
+}
+async function tmdbDetails(id){
+  const url = `https://api.themoviedb.org/3/movie/${id}?api_key=${TMDB_KEY}&append_to_response=credits`;
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("Error obteniendo detalles TMDb");
+  return r.json();
+}
+
+/* ============ Render de resultados y colección ============ */
+const tmdbResults = $("#tmdbResults");
+const collection = $("#collection");
+
+function renderSearchResults(list){
+  tmdbResults.innerHTML = "";
+  if(!list.length){
+    tmdbResults.append(el("div", {class:"hint"}, "Sin resultados. Ajusta el título."));
+    return;
+  }
+  list.slice(0,8).forEach(m=>{
+    const poster = m.poster_path ? `${TMDB_IMG}${m.poster_path}` : "";
+    const card = el("div", {class:"movie card"},
+      poster ? el("img", {src:poster, alt:m.title}) : el("div",{class:"pill"},"Sin póster"),
+      el("div", {},
+        el("div", {class:"toolbar"},
+          el("strong", {}, `${m.title} (${(m.release_date||"").slice(0,4)||"s/f"})`),
+          el("span",{class:"pill"}, `TMDb #${m.id}`)
+        ),
+        el("p", {}, m.overview || "Sin sinopsis."),
+        el("div", {class:"toolbar"},
+          el("button", {class:"primary", onclick:()=>saveFromTMDb(m.id)}, "Guardar en el dispositivo")
+        )
+      )
+    );
+    tmdbResults.append(card);
+  });
+}
+
+async function saveFromTMDb(id){
+  try{
+    const upc = $("#inpUPC").value.trim() || null;
+    const det = await tmdbDetails(id);
+    const title = det.title || det.original_title || "Título desconocido";
+    // Actores principales (top 5)
+    const cast = (det.credits?.cast||[]).slice(0,5).map(c=>c.name);
+    const overview = det.overview || "";
+    const posterUrl = det.poster_path ? `${TMDB_IMG}${det.poster_path}` : null;
+    let posterBlob = null;
+    if(posterUrl){
+      const imgR = await fetch(posterUrl,{mode:"cors"});
+      if(imgR.ok) posterBlob = await imgR.blob();
+    }
+    const idKey = upc ? `${upc}-${id}` : String(id);
+    await idbPut({
+      id: idKey,
+      tmdbId: id,
+      upc,
+      title,
+      cast,
+      overview,
+      posterType: posterBlob?.type||null,
+      poster: posterBlob ? await blobToBase64(posterBlob) : null,
+      savedAt: new Date().toISOString()
+    });
+    await loadCollection();
+    alert("Guardado.");
+  }catch(e){
+    console.error(e);
+    alert("No se pudo guardar. Revisa consola.");
+  }
+}
+
+function base64ToBlob(base64, type){
+  const bin = atob(base64.split(",")[1] || base64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for(let i=0;i<len;i++) bytes[i]=bin.charCodeAt(i);
+  return new Blob([bytes], {type:type||"application/octet-stream"});
+}
+function blobToBase64(blob){
+  return new Promise((resolve,reject)=>{
+    const fr = new FileReader();
+    fr.onload = ()=>resolve(fr.result);
+    fr.onerror = reject;
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function loadCollection(){
+  const items = await idbGetAll();
+  collection.innerHTML = "";
+  if(!items.length){
+    collection.append(el("div",{class:"hint"},"Tu colección está vacía."));
+    return;
+  }
+  items.sort((a,b)=> (b.savedAt||"").localeCompare(a.savedAt||""));
+  for(const it of items){
+    const posterEl = it.poster ? el("img",{src:it.poster, alt:it.title}) : el("div",{class:"pill"},"Sin póster");
+    const card = el("div",{class:"item"},
+      el("header",{},
+        el("div",{},
+          el("div",{class:"nowrap"}, `🎬 ${it.title}`),
+          el("div",{class:"hint"}, `${it.upc ? "UPC "+it.upc+" · " : ""}TMDb #${it.tmdbId} · ${new Date(it.savedAt).toLocaleString()}`)
+        ),
+        el("div",{class:"toolbar"},
+          el("button",{class:"ghost", onclick:()=>shareItem(it)},"Compartir"),
+          el("button",{class:"danger", onclick:()=>delItem(it.id)},"Borrar")
+        )
+      ),
+      el("div",{class:"movie"},
+        posterEl,
+        el("div",{},
+          el("strong",{}, "Actores principales"),
+          el("div",{class:"hint"}, (it.cast||[]).join(", ")||"—"),
+          el("strong",{},"Sinopsis"),
+          el("p",{}, it.overview || "—")
+        )
+      )
+    );
+    collection.append(card);
+  }
+}
+async function delItem(id){
+  if(!confirm("¿Borrar este registro?")) return;
+  await idbDelete(id);
+  await loadCollection();
+}
+async function shareItem(it){
+  const payload = {
+    title: it.title,
+    text: `Reparto: ${(it.cast||[]).join(", ")}\n\n${it.overview||""}`
+  };
+  try{
+    if(navigator.share){
+      await navigator.share(payload);
+    }else{
+      await navigator.clipboard.writeText(`${payload.title}\n\n${payload.text}`);
+      alert("Copiado al portapapeles.");
+    }
+  }catch(e){ console.warn(e); }
+}
+
+/* ============ Exportar ============ */
+function toCSV(rows){
+  const esc = v => `"${String(v??"").replace(/"/g,'""')}"`;
+  const header = ["id","upc","tmdbId","title","cast","overview","savedAt"];
+  const lines = [header.join(",")];
+  for(const r of rows){
+    lines.push([
+      r.id, r.upc??"", r.tmdbId, r.title,
+      (r.cast||[]).join(" | "),
+      (r.overview||"").replace(/\n/g," "),
+      r.savedAt
+    ].map(esc).join(","));
+  }
+  return lines.join("\n");
+}
+async function exportJSON(){
+  const rows = await idbGetAll();
+  const blob = new Blob([JSON.stringify(rows,null,2)], {type:"application/json"});
+  const a = el("a",{download:"coleccion_peliculas.json", href:URL.createObjectURL(blob)}); a.click();
+  URL.revokeObjectURL(a.href);
+}
+async function exportCSV(){
+  const rows = await idbGetAll();
+  const blob = new Blob([toCSV(rows)], {type:"text/csv"});
+  const a = el("a",{download:"coleccion_peliculas.csv", href:URL.createObjectURL(blob)}); a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ============ Eventos UI ============ */
+$("#btnUPCtoTitle").addEventListener("click", async ()=>{
+  const upc = $("#inpUPC").value.trim();
+  if(!upc) return alert("Introduce un UPC/EAN.");
+  try{
+    const title = await upcToTitle(upc);
+    if(title){
+      $("#inpTitle").value = title;
+    }else{
+      alert("No se encontró título para ese UPC. Escribe el título manualmente y busca en TMDb.");
+    }
+  }catch(e){
+    console.error(e);
+    alert("Error consultando la API de UPC. Revisa la consola o escribe el título manualmente.");
+  }
+});
+$("#btnSearchTMDB").addEventListener("click", async ()=>{
+  const t = $("#inpTitle").value.trim();
+  if(!t) return alert("Escribe un título para buscar en TMDb.");
+  try{
+    const list = await tmdbSearch(t);
+    renderSearchResults(list);
+  }catch(e){
+    console.error(e); alert("Error al buscar en TMDb. Revisa tu API key.");
+  }
+});
+$("#btnStart").addEventListener("click", startScan);
+$("#btnStop").addEventListener("click", stopScan);
+$("#btnExportJSON").addEventListener("click", exportJSON);
+$("#btnExportCSV").addEventListener("click", exportCSV);
+$("#btnBorrarTodo").addEventListener("click", async ()=>{
+  if(!confirm("¿Borrar toda la colección?")) return;
+  const items = await idbGetAll();
+  for(const i of items) await idbDelete(i.id);
+  await loadCollection();
+});
+
+/* ============ Init ============ */
+await listCams();
+await loadCollection();
+
+</script>
+
+<!-- Notas:
+- Algunos proveedores de UPC requieren cabeceras y autenticación; ajusta UPC_API_ENDPOINT/UPC_API_PARSE.
+- TMDb exige API key y uso de HTTPS. Las imágenes vienen de https://image.tmdb.org.
+- IndexedDB guarda los datos de forma local (no se suben a ningún servidor).
+- Si usas iOS, Safari requiere interacción del usuario para iniciar cámara.
+-->
+</body>
+</html>
